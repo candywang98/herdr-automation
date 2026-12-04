@@ -1,0 +1,10 @@
+{
+ "batch_id":"demo-batch-001",
+ "agent":"claude",
+ "workdir":"/REPLACE/WITH/REAL/PROJECT",
+ "common_prompt":"只处理指定测试文件，不修改其他业务文件。",
+ "tasks":[
+   {"prompt":"创建 progress.md，写入 Part 1 已完成，并读取确认。","checks":[{"path":"progress.md","contains":"Part 1 已完成"}]},
+   {"prompt":"先确认 progress.md 已有 Part 1 已完成，再追加 Part 2 已完成。","checks":[{"path":"progress.md","contains":"Part 1 已完成","fresh":false},{"path":"progress.md","contains":"Part 2 已完成"}]}
+ ]
+}

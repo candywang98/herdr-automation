@@ -1,0 +1,12 @@
+[Unit]
+Description=Herdr named session %i
+After=network.target
+[Service]
+Type=simple
+# Replace /ABSOLUTE/PATH/herdr with command -v herdr; add actual CLI paths to PATH.
+ExecStart=/ABSOLUTE/PATH/herdr --session %i server
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:%h/.local/bin:%h/.bun/bin
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=default.target

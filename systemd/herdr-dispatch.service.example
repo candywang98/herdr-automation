@@ -1,0 +1,12 @@
+[Unit]
+Description=Herdr automation queue and monitor
+After=network.target
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/herdr-dispatch worker
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:%h/.local/bin:%h/.bun/bin
+UMask=0077
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=default.target

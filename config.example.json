@@ -1,0 +1,16 @@
+{
+  "max_parallel": 2,
+  "poll_seconds": 5,
+  "startup_timeout_ms": 90000,
+  "no_activity_seconds": 90,
+  "task_timeout_seconds": 43200,
+  "retention_hours": 12,
+  "default_cdp": null,
+  "default_target": null,
+  "cdp_targets": {},
+  "notify_enabled": false,
+  "notify_channel": "feishu",
+  "herdr_bin": "herdr",
+  "openclaw_bin": "openclaw",
+  "agent_args": {"claude": [], "codex": []}
+}
