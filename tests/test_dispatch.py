@@ -2,6 +2,7 @@ import importlib.util, json, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 import sqlite3
+import sys
 import dispatch as d
 
 class Tests(unittest.TestCase):
@@ -82,6 +83,18 @@ class Tests(unittest.TestCase):
         j=self.queue(self.job()); d.record(self.c,j,'submitting')
         with patch.object(d,'launch') as m: d.schedule(self.c,self.cfg); m.assert_not_called()
         self.assertEqual(d.get(self.c,j['task_id'])['state'],'needs_inspection')
+    def test_restart_before_prompt(self):
+        job=self.queue(self.job()); d.record(self.c,job,'starting',workspace_id='w1',pane_id='w1:p1')
+        d.schedule(self.c,self.cfg)
+        with patch.object(sys,'argv',['dispatch','continue-start',job['task_id'],'--confirm']), patch.object(d,'db',return_value=self.c), patch.object(d,'emit'), patch.object(d,'agent',return_value=self.fake_agent(job)), patch.object(d,'cli') as send:
+            d.main()
+            with self.assertRaises(ValueError): d.main()
+            self.assertEqual(send.call_count,1)
+        self.assertEqual(d.get(self.c,job['task_id'])['state'],'submitted')
+    def test_task_and_service_locks_are_independent(self):
+        for name in ('scheduler','notification-worker'):
+            with d.lock('service.'+name,blocking=False), d.lock(d.valid_id(name),blocking=False):
+                with self.assertRaises(BlockingIOError), d.lock(name,blocking=False): pass
     def test_batch_failed_skips(self):
         j=self.queue(self.job()); d.record(self.c,j,'failed'); k=self.job('test-two'); k['previous']=j['task_id']; self.queue(k)
         with patch.object(d,'launch') as m: d.schedule(self.c,self.cfg); m.assert_not_called()
@@ -92,13 +105,78 @@ class Tests(unittest.TestCase):
     def test_resource_conflict(self):
         j=self.active(cdp=9224); self.queue(self.job('test-two',workdir=str(self.other),cdp=9224))
         with patch.object(d,'agent',return_value=self.fake_agent(j,'working')),patch.object(d,'launch') as m: d.schedule(self.c,self.cfg); m.assert_not_called()
+    def routes(self):
+        self.cfg.update(notify_enabled=True,notification_routes={'ops':{'channel':'discord','target':'channel:123','account':'bot1'},'alerts':{'channel':'telegram','target':'-123'}},default_notifications=['ops'])
     def test_outbox(self):
-        self.cfg.update(notify_enabled=True,default_target='oc_example'); j=self.queue(self.job()); j['target']='oc_example'; d.record(self.c,j,'running'); d.record(self.c,j,'running')
-        self.assertEqual(self.c.execute('select count(*) from outbox').fetchone()[0],1)
-        with patch.object(d.subprocess,'run',return_value=type('P',(),{'returncode':0})()): d.notify(self.c,self.cfg)
-        self.assertEqual(self.c.execute('select sent from outbox').fetchone()[0],1)
+        self.routes(); j=self.queue(self.job()); d.record(self.c,j,'running'); d.record(self.c,j,'running')
+        self.assertEqual(self.c.execute('select count(*) from notification_outbox').fetchone()[0],1)
+        with patch.object(d.subprocess,'run',return_value=type('P',(),{'returncode':0})()) as m:
+            d.notify(self.c,self.cfg)
+        self.assertIn('discord',m.call_args.args[0]); self.assertIn('bot1',m.call_args.args[0]); self.assertEqual(self.c.execute('select status from notification_outbox').fetchone()[0],'sent')
     def test_unconfigured_target(self):
+        with self.assertRaises(ValueError): self.job(notify=['unknown'])
         with self.assertRaises(ValueError): self.job(target='oc_unknown')
+    def test_route_change_quarantines(self):
+        self.routes(); j=self.queue(self.job()); d.record(self.c,j,'running')
+        self.cfg['notification_routes']['ops']={'channel':'telegram','target':'channel:123'}
+        with patch.object(d.subprocess,'run') as m: d.notify(self.c,self.cfg); m.assert_not_called()
+        self.assertEqual(self.c.execute('select status from notification_outbox').fetchone()[0],'route_changed')
+    def test_multiple_channels(self):
+        self.routes(); j=self.queue(self.job(notify=['ops','alerts'])); d.record(self.c,j,'running')
+        self.assertEqual(self.c.execute('select count(*) from notification_outbox').fetchone()[0],2)
+    def test_notification_disabled_and_none(self):
+        self.assertEqual(self.job()['notification_routes'],{})
+        self.routes(); self.assertEqual(self.job(notify=['none'])['notification_routes'],{})
+        self.cfg['notify_enabled']=False
+        with self.assertRaises(ValueError): self.job(notify=['ops'])
+    def test_cdp_independent_of_notification(self):
+        self.routes(); j=self.job(cdp=9224); k=self.job(cdp=9225)
+        self.assertEqual(j['notification_routes'],k['notification_routes'])
+    def test_generic_resource_conflict(self):
+        j=self.job(resources=['database-write']); k=self.job('test-two',workdir=str(self.other),resources=['database-write'])
+        self.assertTrue(d.conflict(j,k))
+        self.assertFalse(d.conflict(j,self.job('test-three',workdir=str(self.other),resources=['other-resource'])))
+    def test_verifier_success(self):
+        self.cfg['verifiers']={'trusted':{'argv':[sys.executable,'-c','pass']}}
+        j=self.active(checks=[{'verifier':'trusted'}]); self.report(j)
+        with patch.object(d,'agent',return_value=self.fake_agent(j,'done')): d.observe(self.c,self.cfg,j)
+        self.assertEqual(j['state'],'succeeded')
+    def test_verifier_change(self):
+        self.cfg['verifiers']={'trusted':{'argv':[sys.executable,'-c','pass']}}
+        j=self.active(checks=[{'verifier':'trusted'}]); self.report(j); self.cfg['verifiers']['trusted']={'argv':[sys.executable,'-c','raise SystemExit(1)']}
+        with patch.object(d,'agent',return_value=self.fake_agent(j,'done')): d.observe(self.c,self.cfg,j)
+        self.assertEqual(j['state'],'needs_review')
+    def test_untrusted_verifier_rejected(self):
+        with self.assertRaises(ValueError): self.job(checks=[{'verifier':'unknown'}])
+        with self.assertRaises(ValueError): self.job(checks=[{'argv':['/bin/true']}])
+    def test_memory_default_off(self):
+        j=self.job(); self.assertIsNone(j['memory_scope']); self.assertEqual(d.recent_memory(None),'')
+    def test_memory_explicit_scope(self):
+        j=self.active(memory_scope='project-a'); self.report(j); (self.wd/'hello.txt').write_text('hello')
+        p=Path(j['result_path']); r=json.loads(p.read_text()); r['lessons']='remember A'; p.write_text(json.dumps(r))
+        with patch.object(d,'agent',return_value=self.fake_agent(j,'done')): d.observe(self.c,self.cfg,j)
+        self.assertIn('remember A',d.recent_memory('project-a')); self.assertEqual(d.recent_memory('project-b'),'')
+    def test_pre_prompt_recovery_does_not_resend(self):
+        j=self.queue(self.job()); d.record(self.c,j,'starting',pane_id='w1:p1',workspace_id='w1')
+        with patch.object(d,'agent',return_value=self.fake_agent(j,'idle')),patch.object(d,'cli') as m:
+            d.submit_prompt(self.c,self.cfg,j)
+            self.assertEqual(j['state'],'submitted')
+            with self.assertRaises(RuntimeError): d.submit_prompt(self.c,self.cfg,j)
+            self.assertEqual(m.call_count,1)
+    def test_pre_prompt_blocked_not_sent(self):
+        j=self.queue(self.job()); d.record(self.c,j,'starting',pane_id='w1:p1',workspace_id='w1')
+        with patch.object(d,'agent',return_value=self.fake_agent(j,'blocked')),patch.object(d,'cli') as m:
+            with self.assertRaises(RuntimeError): d.submit_prompt(self.c,self.cfg,j)
+            m.assert_not_called(); self.assertNotIn('prompt_attempted_at',j)
+    def test_agent_name_length(self):
+        j=self.job('a'*64); self.assertEqual(len(j['agent_name']),32); self.assertNotEqual(j['agent_name'],d.agent_name('b'*64))
+    def test_v1_config_rejected(self):
+        d.CONFIG.write_text(json.dumps({'notify_channel':'feishu'}))
+        with self.assertRaises(ValueError): d.conf()
+    def test_notification_retry(self):
+        self.routes(); j=self.queue(self.job()); d.record(self.c,j,'running')
+        with patch.object(d.subprocess,'run',return_value=type('P',(),{'returncode':1})()): d.notify(self.c,self.cfg)
+        self.assertEqual(self.c.execute('select status,attempts from notification_outbox').fetchone(),('pending',1))
     def test_batch_atomic_duplicate(self):
         self.queue(self.job()); k=self.job('new-id')
         with self.assertRaises(sqlite3.IntegrityError): d.enqueue(self.c,[k,self.job()])

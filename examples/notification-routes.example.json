@@ -1,0 +1,9 @@
+{
+  "notify_enabled": false,
+  "notification_routes": {
+    "ops-discord": {"channel": "discord", "target": "channel:REPLACE_WITH_REAL_ID"},
+    "ops-telegram": {"channel": "telegram", "target": "REPLACE_WITH_REAL_CHAT_ID"},
+    "ops-feishu": {"channel": "feishu", "target": "REPLACE_WITH_ACTUAL_PLUGIN_TARGET"}
+  },
+  "default_notifications": []
+}

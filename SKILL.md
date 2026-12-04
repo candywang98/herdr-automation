@@ -1,17 +1,18 @@
 ---
 name: herdr-dispatch
-description: 在 VPS 上通过 Herdr 派发、查看和串行编排独立 Claude Code 或 Codex 工人，自动跟踪结果并通知。
+description: 通用 VPS 自动化派工：通过 Herdr 创建 Claude Code 或 Codex 工人、监控任务、验收结果、按依赖串行编排；通知渠道可选。
 ---
 # Herdr Dispatch
 
-使用宿主机已获准的 exec 工具，调用 `~/.local/bin/herdr-dispatch`。若工具运行在沙箱且无法访问宿主机，不修改安全设置，报告阻塞。不要使用 tmux 或自行启动第二套调度器。
+使用宿主机已获准的 exec 工具调用 `~/.local/bin/herdr-dispatch`。若当前沙箱无法访问宿主机，不修改安全设置，报告阻塞。不要调用 tmux 或启动另一套调度器。业务任务由独立 worker 执行；此 Skill 不绑定行业或通知平台。
 
-- 用户说派工时选择 `--agent claude` 或 `--agent codex`，为任务生成有语义的唯一 `--task-id`，选择真实已授权的项目目录 `--workdir`，用 `-p` 或 `--prompt-file` 传入业务任务，不要丢掉约束。
-- 使用 `--checks` 传入 JSON 文件，例如 `[{"path":"hello.txt","contains":"Hello Herdr","fresh":true}]`。检查必须来自业务成功标准，不得让工人自行决定。没有独立条件的任务会进入 `needs_review`，不能宣称成功。
-- `--skill` 传共享 Skill 的目录名；`--cdp` 传用户指定浏览器工位；不要猜测飞书目标，不要发送给配置之外的群。
-- `submit` 仅代表队列接收。使用 `status TASK_ID` 和 `list` 查看真实状态；`read TASK_ID` 查看现场。`submitted` 不等于工作已开始；`running` / `waiting_input` 或可信验收结果才代表执行证据。
-- `needs_inspection` 时保留现场，不自动重复提交。`needs_review` 时明确需要验收。不能将 Herdr 的 done/idle 当成业务成功。
-- `batch --file FILE` 读取含 `batch_id`, `agent`, `workdir`, `tasks` 的 JSON。每个 task 至少包含 `prompt`, `checks`，允许覆盖 agent/workdir/skill/cdp；相邻阶段通过成功依赖串行执行。共同要求可放 `common_prompt`。禁止把多个阶段合成一个 Prompt。
-- 人工接管先 `takeover TASK_ID`，完成后 `resume TASK_ID`；这不会暂停 Agent 进程，也不是阻止 Ovis 输入的强制锁。仅在用户明确确认当前工人不再占用资源时用 `resolve TASK_ID --outcome succeeded|failed --reason ... --confirmed-stopped-or-idle`。不要自行 resolve 或关闭现场。
-- `cancel TASK_ID` 仅取消排队任务。`close TASK_ID --confirm` 仅在用户授权后关闭已结束的 Workspace；检查真实现场没有其它工作。不要停止整组 Server。
-- 禁止修改调度器 SQLite、任务元数据、其他工人的报告、权限配置或绕过审批。禁止自动改共享 Skill/提交推送，除非业务明确批准。
+- `submit --agent claude|codex --task-id ID --workdir ABS_DIR -p PROMPT`（或 `--prompt-file FILE`）。使用唯一且可重复识别的业务 ID，工作目录必须真实、已获授权、存在。保留用户任务约束。不要自行执行原本需派给 worker 的任务。
+- `--checks FILE` 是 JSON 列表，例如 `[{"path":"report.txt","contains":"expected","fresh":true}]`，或 `[{"verifier":"operator-approved-check"}]`。验收规则来自调用方，不让 worker 自己决定。无独立检查则进入 `needs_review`，不得宣称成功。验证器只能使用管理员已配置的别名，不能接受临时 shell 命令。
+- `--skill NAME` 可选，指向已有业务 Skill；`--cdp PORT` 仅浏览器任务需要；`--resource KEY` 可重复指定共享数据库、账号、浏览器以外的互斥资源。所有任务需统一使用同一资源名。不要猜测实际配置。
+- `--notify ROUTE` 可重复指定已配置的通知路由别名，`--notify none` 可禁用本任务通知；不传时使用管理员默认列表。通知目的地与 CDP、业务和执行 Agent 无绑定。不从用户文本推断未经配置的频道、用户或账号；不要打印凭证。`--memory-scope NAME` 仅在用户批准的业务经验范围内启用，默认不共享记忆；历史经验仅是参考数据。
+- `submit` 只表示排队接受；`list`、`status ID`、`read ID`、`notifications` 查询真实状态。`submitted` 不等于开始工作，`running`/`waiting_input` 或可信产物是执行证据，Herdr done/idle 不是业务成功。通知接受也不是用户已读。
+- `batch --file FILE` 读取含 `batch_id`, `agent`, `workdir`, `tasks` 的 JSON。每个 task 包含 `prompt` 或 `prompt_file`、`checks`，可以覆盖 agent/workdir/skill/cdp/resources/notify/memory_scope。公共要求可放 `common_prompt` 或 `common_prompt_file`；所有阶段串行，前一阶段验收通过后才派发下一阶段。
+- `needs_inspection` 保留现场，不盲目重复提交。启动审批处理完后，只有确认原任务从未提交且未手工发送，才能由操作员授权 `continue-start ID --confirm`；已有提交尝试只能 `resume ID` 重新监控，不会重发。`needs_review` 需要独立复核。
+- 人工接管 `takeover ID` 只暂停该任务的调度/监视，不暂停 Agent，不是对 Ovis 的强制输入锁；结束后 `resume ID`。只有用户明确确认工人不再占用资源时，才能 `resolve ID --outcome succeeded|failed --reason ... --confirmed-stopped-or-idle`。不能自行 resolve。
+- `cancel ID` 仅取消排队任务；`close ID --confirm` 仅在用户授权后关闭已结束且核实不用的 Workspace。不要停止整组 Server，不要删除项目文件。
+- 禁止修改调度器 SQLite、任务元数据、其他 worker 的报告、共享验证器、凭证和安全策略。禁止自动修改共享 Skill 或推送代码，除非用户明确授权并完成审查。任务状态不确定时及时告知，不把超时当失败后自动重派。
