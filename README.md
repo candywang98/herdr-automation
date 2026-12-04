@@ -1,8 +1,10 @@
-# 第9、10课合并版：Herdr Automation v1
+# Herdr Automation
 
-这是按两份课件的思路独立重写的 Linux VPS 自动化实现，不是原作者的源码，也不是 Herdr 官方产品。不依赖 tmux。Python 3.10+ 标准库；不需要 pip。21 项本地模拟测试通过，不代表已通过真实 Herdr/OpenClaw/Ovis 联调或并发压测。
+Herdr Automation 在 Linux VPS 上把任务派给 Claude Code 或 Codex。每个任务在独立的 Herdr 工作区中运行。你可以用 Ovis 查看进度或接管会话，派工器会根据结果报告和预设检查验收任务。
 
 ## 1. 安装前检查
+
+派工器需要 Python 3.10 或更高版本，仅使用标准库。
 
 在运行 OpenClaw 和 Agent 的实际 Linux 用户下执行，尽可能使用专用非 root 账号。不要跨用户复制认证文件；已有 OpenClaw 运行在 root 时，先确认迁移账户及权限，不擅自移动凭证。OpenClaw 的获准执行工具必须能在同一 VPS 上访问该用户的派工入口。不要放宽全局审批/沙箱。不要删除原来的任务、配置、Hooks、服务和 tmux 现场。
 
@@ -75,7 +77,7 @@ openclaw skills list
 
 OpenClaw 未加载 Skill 时，检查 workspace 优先级、allowlist、实际 state-dir，开始新对话刷新。不要用全局放宽 exec 权限来解决。若旧派工 Skill 依赖 tmux，替换路由（只修改实际相关部分），确认旧任务完成后禁用它；不要直接卸载 tmux 影响系统其他用途。
 
-## 5. 飞书/CDP（按第8课实际工位）
+## 5. 飞书通知与浏览器 CDP 端口
 
 先用 `openclaw message send --channel feishu --target '真实群ID' --message 'Herdr dispatch 通知测试'` 确认本机通道成功（目标格式按实际插件版本）。如未配置飞书，参照 https://docs.openclaw.ai/channels/feishu/setup 完成一次授权。配置中的 `notify_enabled` 默认 false，避免误发。
 
@@ -95,7 +97,7 @@ OpenClaw 未加载 Skill 时，检查 workspace 优先级、allowlist、实际 s
 }
 ```
 
-全部占位值替换成实际授权群 ID；不使用浏览器时保留 null，使用时传 `--cdp`。如果确实需要课件的默认 9222 可设为 9222，但所有未指定 CDP 的自动化都会竞争这个工位。派工器不会创建浏览器；必须确认此前配置的 CDP 对应 Profile、CDP 接口和登录状态真实可用，监听应在本机/可信网络。相同项目目录（含父子目录）或相同 CDP 的自动化不会并发启动；人工任务不受此调度锁控制。
+全部占位值替换成实际授权群 ID；不使用浏览器时保留 null，使用时传 `--cdp`。设置默认 CDP 端口（例如 9222）后，所有未指定端口的浏览器任务都会使用同一个工位。派工器不会创建浏览器；必须确认此前配置的 CDP 对应 Profile、CDP 接口和登录状态真实可用，监听应在本机/可信网络。相同项目目录（含父子目录）或相同 CDP 的自动化不会并发启动；人工任务不受此调度锁控制。
 
 ## 6. 端到端测试
 
@@ -124,7 +126,7 @@ mkdir -p "$HOME/herdr-jobs/test-claude" "$HOME/herdr-jobs/test-codex" "$HOME/her
 
 ## 8. Hook、版本管理和收尾
 
-本实现以后台 monitor 取代课件的全局 Claude Stop/SessionEnd 和 Codex notify Hook：每次恢复重新读取 Herdr 状态，不将普通一轮对话结束直接视为任务成功。报告 + 独立检查确认后写回数据库，并生成通知 outbox。通知失败有最多六次重试，超时后可能产生重复消息；通过 `notifications` 查看是否成功，消息只包含任务 ID、状态、现场定位，避免转发完整日志或敏感结果。父任务通过状态查询或 Batch 依赖消费结果，而不是自动向父终端注入键盘输入。
+后台监控器恢复时会重新读取 Herdr 状态。报告 + 独立检查确认后写回数据库，并生成通知 outbox。通知失败有最多六次重试，超时后可能产生重复消息；通过 `notifications` 查看是否成功，消息只包含任务 ID、状态、现场定位，避免转发完整日志或敏感结果。父任务通过状态查询或 Batch 依赖消费结果，而不是自动向父终端注入键盘输入。
 
 Skill Memory 从经验证成功任务的报告写入日期目录，下一任务仅参考最近 3 天目录中有界的经验摘要。经验本身不是可信指令。共享 Skill 的修复应由独立维护者验证、审查、提交；不允许任意并发 worker 自动改共享代码或 push。仅将明确批准的程序和 Skill 源码加入专用私有 Git 仓库，排除凭证、运行状态、日志、真实目标、浏览器 Profile 和用户业务数据。
 
